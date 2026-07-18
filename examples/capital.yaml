@@ -1,0 +1,13 @@
+version: "1"
+name: capital-check
+prompt: "What is the capital of {{.country}}? Reply with just the city name."
+model: gpt-4o-mini
+inputs:
+  country: France
+assertions:
+  - type: contains
+    value: Paris
+  - type: regex
+    pattern: "(?i)paris"
+  - type: max-latency
+    max_ms: 5000
