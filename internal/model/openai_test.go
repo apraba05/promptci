@@ -135,6 +135,80 @@ func TestOpenAIClientRedactsAPIKeyFromErrorBody(t *testing.T) {
 	}
 }
 
+func TestOpenAIClientGenerateWithCostParsesUsageCost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"world"}}],"usage":{"cost":0.00123}}`))
+	}))
+	defer server.Close()
+	client, err := model.NewOpenAIClient(server.URL, "test-key", time.Second)
+	if err != nil {
+		t.Fatalf("NewOpenAIClient() error = %v", err)
+	}
+	output, _, cost, err := client.GenerateWithCost(context.Background(), "gpt-test", "hello")
+	if err != nil {
+		t.Fatalf("GenerateWithCost() error = %v", err)
+	}
+	if output != "world" {
+		t.Fatalf("output = %q", output)
+	}
+	if cost == nil || *cost != 0.00123 {
+		t.Fatalf("cost = %v, want 0.00123", cost)
+	}
+}
+
+func TestOpenAIClientGenerateWithCostUnavailableWhenUsageAbsent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"world"}}]}`))
+	}))
+	defer server.Close()
+	client, _ := model.NewOpenAIClient(server.URL, "test-key", time.Second)
+	_, _, cost, err := client.GenerateWithCost(context.Background(), "gpt-test", "hello")
+	if err != nil {
+		t.Fatalf("GenerateWithCost() error = %v", err)
+	}
+	if cost != nil {
+		t.Fatalf("cost = %v, want nil", *cost)
+	}
+}
+
+func TestOpenAIClientGenerateWithCostTreatsNegativeOrNonFiniteCostAsUnavailable(t *testing.T) {
+	for _, body := range []string{
+		`{"choices":[{"message":{"content":"world"}}],"usage":{"cost":-0.5}}`,
+		`{"choices":[{"message":{"content":"world"}}],"usage":{"cost":1e400}}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("Content-Type", "application/json")
+				_, _ = writer.Write([]byte(body))
+			}))
+			defer server.Close()
+			client, _ := model.NewOpenAIClient(server.URL, "test-key", time.Second)
+			_, _, cost, err := client.GenerateWithCost(context.Background(), "gpt-test", "hello")
+			if err != nil {
+				t.Fatalf("GenerateWithCost() error = %v", err)
+			}
+			if cost != nil {
+				t.Fatalf("cost = %v, want nil for invalid cost", *cost)
+			}
+		})
+	}
+}
+
+func TestOpenAIClientGenerateUnaffectedByUsageCost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"choices":[{"message":{"content":"world"}}],"usage":{"cost":0.01}}`))
+	}))
+	defer server.Close()
+	client, _ := model.NewOpenAIClient(server.URL, "test-key", time.Second)
+	output, _, err := client.Generate(context.Background(), "gpt-test", "hello")
+	if err != nil || output != "world" {
+		t.Fatalf("Generate() output = %q, err = %v", output, err)
+	}
+}
+
 func TestOpenAIClientRejectsMalformedOrEmptyResponses(t *testing.T) {
 	for _, response := range []string{"not json", `{"choices":[]}`, `{"choices":[{"message":{"content":""}}]}`} {
 		t.Run(response, func(t *testing.T) {

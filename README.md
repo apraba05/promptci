@@ -15,6 +15,7 @@ PromptCI is a small Go CLI for regression-testing LLM prompts in CI. A YAML spec
   - `judge` — a second model grades the output against a rubric from 1–5
 - CI-friendly exit codes: `0` pass, `1` assertion failure, `2` configuration or execution error
 - Human-readable results with per-assertion diagnostics
+- Optional SQLite run history and baseline regression diffs
 
 ## Build and test
 
@@ -105,12 +106,38 @@ Paris
 
 Assertion failures are reported without being treated as execution errors, so CI can distinguish a regression (`1`) from invalid configuration or provider failure (`2`).
 
+## Baselines and regression diffs
+
+Pass `--db` to persist a completed run and print its numeric ID. PromptCI stores only comparison metadata: test name, model, pass state, latency, provider-reported cost when available, assertion types/results/scores, and a timestamp. Prompts, model output, API keys, and judge reasoning are not stored.
+
+```bash
+go run ./cmd/promptci run --db .promptci/runs.db examples/capital.yaml
+# ...
+# Run ID: 1
+
+go run ./cmd/promptci run --db .promptci/runs.db examples/capital.yaml
+# ...
+# Run ID: 2
+
+go run ./cmd/promptci diff \
+  --db .promptci/runs.db \
+  --baseline 1 \
+  --current 2
+```
+
+`diff` compares runs of the same named test and model. It reports the average delta across comparable judge scores, newly failing assertions, latency delta, and cost delta. Cost is reported as unavailable unless both runs contain a valid non-negative `usage.cost` from the provider; PromptCI never guesses model pricing. Latency and cost changes are informational. A new assertion failure or lower comparable judge score is a regression.
+
+Both `run` and `diff` return `0` for pass, `1` for an assertion/diff regression, and `2` for usage, configuration, provider, or database errors. Run IDs must be distinct positive integers. Missing or incompatible runs are errors.
+
+The database uses WAL mode, a five-second busy timeout, parameterized statements, and a transaction per stored run. Keep the database on a local filesystem; SQLite locking semantics on network filesystems vary. Add the database and its `-wal`/`-shm` sidecars to `.gitignore` if you place it inside a repository.
+
 ## Security
 
 - Supply credentials only through environment variables.
 - Do not commit `.env` files or API keys.
 - Model responses are bounded to 4 MiB before parsing.
 - API and template errors are returned with context; credentials are not printed.
+- SQLite history excludes prompts, outputs, keys, and judge reasoning.
 
 ## License
 

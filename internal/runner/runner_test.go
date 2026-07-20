@@ -209,6 +209,42 @@ func TestRunPropagatesJudgeProviderError(t *testing.T) {
 	}
 }
 
+func TestRunCapturesTotalProviderCostAcrossAnswerAndJudgeCalls(t *testing.T) {
+	generator := &costGenerator{
+		outputs: []string{"Paris", `{"score":5,"reasoning":"Correct."}`},
+		costs:   []*float64{float64Pointer(0.01), float64Pointer(0.02)},
+	}
+	result, err := runner.Run(context.Background(), spec.TestSpec{
+		Version: "1", Name: "capital", Model: "answer-model", Prompt: "Capital?",
+		Assertions: []spec.Assertion{{Type: spec.AssertionJudge, JudgeModel: "judge-model", Rubric: "Correctness", MinScore: 4}},
+	}, generator)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.CostUSD == nil || *result.CostUSD != 0.03 || generator.calls != 2 {
+		t.Fatalf("result cost = %v, calls = %d", result.CostUSD, generator.calls)
+	}
+}
+
+type costGenerator struct {
+	outputs []string
+	costs   []*float64
+	calls   int
+}
+
+func (generator *costGenerator) Generate(ctx context.Context, model, prompt string) (string, time.Duration, error) {
+	output, latency, _, err := generator.GenerateWithCost(ctx, model, prompt)
+	return output, latency, err
+}
+
+func (generator *costGenerator) GenerateWithCost(_ context.Context, _, _ string) (string, time.Duration, *float64, error) {
+	index := generator.calls
+	generator.calls++
+	return generator.outputs[index], time.Millisecond, generator.costs[index], nil
+}
+
+func float64Pointer(value float64) *float64 { return &value }
+
 func TestRunRejectsWhitespaceJudgeConfigurationBeforeModelCall(t *testing.T) {
 	for _, assertion := range []spec.Assertion{
 		{Type: spec.AssertionJudge, JudgeModel: "judge-model", Rubric: "   ", MinScore: 4},

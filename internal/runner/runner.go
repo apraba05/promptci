@@ -15,6 +15,37 @@ type Generator interface {
 	Generate(ctx context.Context, model, prompt string) (string, time.Duration, error)
 }
 
+type costGenerator interface {
+	GenerateWithCost(ctx context.Context, model, prompt string) (string, time.Duration, *float64, error)
+}
+
+type costTracker struct {
+	generator Generator
+	total     float64
+	known     bool
+	calls     int
+}
+
+func (tracker *costTracker) Generate(ctx context.Context, model, prompt string) (string, time.Duration, error) {
+	tracker.calls++
+	withCost, ok := tracker.generator.(costGenerator)
+	if !ok {
+		return tracker.generator.Generate(ctx, model, prompt)
+	}
+	output, latency, cost, err := withCost.GenerateWithCost(ctx, model, prompt)
+	if err == nil && cost != nil {
+		if tracker.calls == 1 {
+			tracker.known = true
+		}
+		if tracker.known {
+			tracker.total += *cost
+		}
+	} else {
+		tracker.known = false
+	}
+	return output, latency, err
+}
+
 type Result struct {
 	Name       string              `json:"name,omitempty"`
 	Model      string              `json:"model"`
@@ -22,6 +53,7 @@ type Result struct {
 	LatencyMS  int64               `json:"latency_ms"`
 	Assertions []assertions.Result `json:"assertions"`
 	Passed     bool                `json:"passed"`
+	CostUSD    *float64            `json:"cost_usd,omitempty"`
 }
 
 func Run(ctx context.Context, testSpec spec.TestSpec, generator Generator) (Result, error) {
@@ -35,7 +67,8 @@ func Run(ctx context.Context, testSpec spec.TestSpec, generator Generator) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	output, latency, err := generator.Generate(ctx, testSpec.Model, prompt)
+	trackedGenerator := &costTracker{generator: generator}
+	output, latency, err := trackedGenerator.Generate(ctx, testSpec.Model, prompt)
 	if err != nil {
 		return Result{}, fmt.Errorf("generate output: %w", err)
 	}
@@ -51,7 +84,7 @@ func Run(ctx context.Context, testSpec spec.TestSpec, generator Generator) (Resu
 	for index, assertion := range testSpec.Assertions {
 		var assertionResult assertions.Result
 		if assertion.Type == spec.AssertionJudge {
-			assertionResult, err = assertions.EvaluateJudgeWithError(ctx, assertion, assertionContext, generator)
+			assertionResult, err = assertions.EvaluateJudgeWithError(ctx, assertion, assertionContext, trackedGenerator)
 			if err != nil {
 				return Result{}, fmt.Errorf("evaluate assertion %d: %w", index+1, err)
 			}
@@ -62,6 +95,10 @@ func Run(ctx context.Context, testSpec spec.TestSpec, generator Generator) (Resu
 		if !assertionResult.Passed {
 			result.Passed = false
 		}
+	}
+	if trackedGenerator.known && trackedGenerator.calls > 0 {
+		cost := trackedGenerator.total
+		result.CostUSD = &cost
 	}
 	return result, nil
 }
