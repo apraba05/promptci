@@ -14,14 +14,17 @@ import (
 )
 
 type Context struct {
+	Prompt  string
 	Output  string
 	Latency time.Duration
 }
 
 type Result struct {
-	Type    string `json:"type"`
-	Passed  bool   `json:"passed"`
-	Message string `json:"message,omitempty"`
+	Type      string `json:"type"`
+	Passed    bool   `json:"passed"`
+	Message   string `json:"message,omitempty"`
+	Score     *int   `json:"score,omitempty"`
+	Reasoning string `json:"reasoning,omitempty"`
 }
 
 func Evaluate(assertion spec.Assertion, context Context) Result {

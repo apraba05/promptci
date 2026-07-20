@@ -1,0 +1,13 @@
+version: "1"
+name: judged-capital-answer
+prompt: "Answer in one sentence: what is the capital of {{.country}}?"
+model: gpt-4o-mini
+inputs:
+  country: France
+assertions:
+  - type: contains
+    value: Paris
+  - type: judge
+    judge_model: gpt-4o-mini
+    rubric: "Score factual correctness, directness, and clarity. A fully correct concise answer earns 5."
+    min_score: 4

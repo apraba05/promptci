@@ -27,6 +27,28 @@ func (fake *fakeGenerator) Generate(_ context.Context, model, prompt string) (st
 	return fake.output, fake.latency, fake.err
 }
 
+type sequentialGenerator struct {
+	outputs []string
+	models  []string
+	prompts []string
+	errs    []error
+}
+
+func (fake *sequentialGenerator) Generate(_ context.Context, model, prompt string) (string, time.Duration, error) {
+	index := len(fake.models)
+	fake.models = append(fake.models, model)
+	fake.prompts = append(fake.prompts, prompt)
+	var err error
+	if index < len(fake.errs) {
+		err = fake.errs[index]
+	}
+	var output string
+	if index < len(fake.outputs) {
+		output = fake.outputs[index]
+	}
+	return output, 10 * time.Millisecond, err
+}
+
 func TestRunRendersPromptAndEvaluatesAllAssertions(t *testing.T) {
 	generator := &fakeGenerator{output: `{"capital":"Paris"}`, latency: 100 * time.Millisecond}
 	testSpec := spec.TestSpec{
@@ -118,5 +140,90 @@ func TestRunPropagatesModelErrors(t *testing.T) {
 	}, generator)
 	if err == nil || !strings.Contains(err.Error(), "provider unavailable") {
 		t.Fatalf("Run() error = %v", err)
+	}
+}
+
+func TestRunEvaluatesJudgeWithSecondModelCall(t *testing.T) {
+	generator := &sequentialGenerator{outputs: []string{
+		"Paris",
+		`{"score": 5, "reasoning": "The response is correct and concise."}`,
+	}}
+	result, err := runner.Run(context.Background(), spec.TestSpec{
+		Version: "1", Name: "capital", Model: "answer-model", Prompt: "Capital of {{.country}}?",
+		Inputs: map[string]any{"country": "France"},
+		Assertions: []spec.Assertion{{
+			Type: spec.AssertionJudge, JudgeModel: "judge-model",
+			Rubric: "Correctly name the capital.", MinScore: 4,
+		}},
+	}, generator)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !result.Passed || len(result.Assertions) != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+	got := result.Assertions[0]
+	if got.Score == nil || *got.Score != 5 || got.Reasoning == "" {
+		t.Fatalf("judge result = %#v", got)
+	}
+	if len(generator.models) != 2 || generator.models[0] != "answer-model" || generator.models[1] != "judge-model" {
+		t.Fatalf("models = %#v", generator.models)
+	}
+	if !strings.Contains(generator.prompts[1], "Capital of France?") || !strings.Contains(generator.prompts[1], "Paris") {
+		t.Fatalf("judge prompt = %q", generator.prompts[1])
+	}
+}
+
+func TestRunJudgeBelowMinimumIsAssertionFailure(t *testing.T) {
+	generator := &sequentialGenerator{outputs: []string{
+		"Lyon",
+		`{"score": 1, "reasoning": "The response is incorrect."}`,
+	}}
+	result, err := runner.Run(context.Background(), spec.TestSpec{
+		Version: "1", Model: "answer-model", Prompt: "Capital of France?",
+		Assertions: []spec.Assertion{{
+			Type: spec.AssertionJudge, JudgeModel: "judge-model", Rubric: "Correct capital.", MinScore: 4,
+		}},
+	}, generator)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if result.Passed || result.Assertions[0].Passed {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestRunPropagatesJudgeProviderError(t *testing.T) {
+	generator := &sequentialGenerator{
+		outputs: []string{"Paris", ""},
+		errs:    []error{nil, errors.New("judge provider unavailable")},
+	}
+	_, err := runner.Run(context.Background(), spec.TestSpec{
+		Version: "1", Model: "answer-model", Prompt: "Capital of France?",
+		Assertions: []spec.Assertion{{
+			Type: spec.AssertionJudge, JudgeModel: "judge-model", Rubric: "Correct capital.", MinScore: 4,
+		}},
+	}, generator)
+	if err == nil || !strings.Contains(err.Error(), "judge provider unavailable") {
+		t.Fatalf("Run() error = %v", err)
+	}
+}
+
+func TestRunRejectsWhitespaceJudgeConfigurationBeforeModelCall(t *testing.T) {
+	for _, assertion := range []spec.Assertion{
+		{Type: spec.AssertionJudge, JudgeModel: "judge-model", Rubric: "   ", MinScore: 4},
+		{Type: spec.AssertionJudge, JudgeModel: "	", Rubric: "Correctness", MinScore: 4},
+	} {
+		generator := &fakeGenerator{output: "unused"}
+		_, err := runner.Run(context.Background(), spec.TestSpec{
+			Version: "1", Model: "answer-model", Prompt: "answer",
+			Assertions: []spec.Assertion{assertion},
+		}, generator)
+		if err == nil {
+			t.Fatalf("Run() expected preflight error for %#v", assertion)
+		}
+		if generator.calls != 0 {
+			t.Fatalf("model called %d times for %#v", generator.calls, assertion)
+		}
 	}
 }

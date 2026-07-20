@@ -47,9 +47,17 @@ func Run(ctx context.Context, testSpec spec.TestSpec, generator Generator) (Resu
 		Assertions: make([]assertions.Result, 0, len(testSpec.Assertions)),
 		Passed:     true,
 	}
-	assertionContext := assertions.Context{Output: output, Latency: latency}
-	for _, assertion := range testSpec.Assertions {
-		assertionResult := assertions.Evaluate(assertion, assertionContext)
+	assertionContext := assertions.Context{Prompt: prompt, Output: output, Latency: latency}
+	for index, assertion := range testSpec.Assertions {
+		var assertionResult assertions.Result
+		if assertion.Type == spec.AssertionJudge {
+			assertionResult, err = assertions.EvaluateJudgeWithError(ctx, assertion, assertionContext, generator)
+			if err != nil {
+				return Result{}, fmt.Errorf("evaluate assertion %d: %w", index+1, err)
+			}
+		} else {
+			assertionResult = assertions.Evaluate(assertion, assertionContext)
+		}
 		result.Assertions = append(result.Assertions, assertionResult)
 		if !assertionResult.Passed {
 			result.Passed = false

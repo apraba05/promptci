@@ -57,6 +57,43 @@ assertions:
 	}
 }
 
+func TestLoadValidSpecWithJudgeAssertion(t *testing.T) {
+	path := writeSpec(t, `
+version: "1"
+name: capital-check
+prompt: "What is the capital of {{.country}}?"
+model: gpt-test
+inputs:
+  country: France
+assertions:
+  - type: judge
+    judge_model: gpt-judge
+    rubric: "Score 5 if the capital city is correctly named, 1 otherwise."
+    min_score: 4
+`)
+
+	got, err := spec.Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if len(got.Assertions) != 1 {
+		t.Fatalf("assertions = %d, want 1", len(got.Assertions))
+	}
+	judgeAssertion := got.Assertions[0]
+	if judgeAssertion.Type != spec.AssertionJudge {
+		t.Fatalf("type = %q", judgeAssertion.Type)
+	}
+	if judgeAssertion.JudgeModel != "gpt-judge" {
+		t.Fatalf("judge_model = %q", judgeAssertion.JudgeModel)
+	}
+	if judgeAssertion.Rubric == "" {
+		t.Fatalf("rubric = %q", judgeAssertion.Rubric)
+	}
+	if judgeAssertion.MinScore != 4 {
+		t.Fatalf("min_score = %d", judgeAssertion.MinScore)
+	}
+}
+
 func TestLoadRejectsInvalidSpecs(t *testing.T) {
 	tests := []struct {
 		name string
@@ -79,6 +116,21 @@ func TestLoadRejectsInvalidSpecs(t *testing.T) {
 		{"regex with irrelevant value field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: regex, pattern: 'x', value: 'hi'}\n", "does not support"},
 		{"json-schema-valid with irrelevant max_ms field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - type: json-schema-valid\n    schema: {type: string}\n    max_ms: 10\n", "does not support"},
 		{"max-latency with irrelevant value field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: max-latency, max_ms: 10, value: hi}\n", "does not support"},
+		{"judge without rubric", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, min_score: 3}\n", "rubric is required"},
+		{"judge with whitespace rubric", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: '   ', min_score: 3}\n", "rubric is required"},
+		{"judge without judge_model", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, rubric: 'be nice', min_score: 3}\n", "judge_model is required"},
+		{"judge with whitespace judge_model", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: '   ', rubric: 'be nice', min_score: 3}\n", "judge_model is required"},
+		{"judge without min_score", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice'}\n", "min_score must be between 1 and 5"},
+		{"judge with min_score zero", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice', min_score: 0}\n", "min_score must be between 1 and 5"},
+		{"judge with min_score too high", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice', min_score: 6}\n", "min_score must be between 1 and 5"},
+		{"judge with min_score negative", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice', min_score: -1}\n", "min_score must be between 1 and 5"},
+		{"judge with irrelevant value field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice', min_score: 3, value: hi}\n", "does not support"},
+		{"judge with irrelevant pattern field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice', min_score: 3, pattern: 'x'}\n", "does not support"},
+		{"judge with irrelevant schema field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice', min_score: 3, schema: {type: string}}\n", "does not support"},
+		{"judge with irrelevant max_ms field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: judge, judge_model: gpt-judge, rubric: 'be nice', min_score: 3, max_ms: 10}\n", "does not support"},
+		{"contains with irrelevant rubric field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: contains, value: hi, rubric: 'be nice'}\n", "does not support"},
+		{"regex with irrelevant min_score field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: regex, pattern: 'x', min_score: 3}\n", "does not support"},
+		{"max-latency with irrelevant judge_model field", "version: '1'\nprompt: hi\nmodel: test\nassertions:\n  - {type: max-latency, max_ms: 10, judge_model: gpt-judge}\n", "does not support"},
 	}
 
 	for _, tt := range tests {

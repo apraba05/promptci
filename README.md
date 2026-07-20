@@ -2,7 +2,7 @@
 
 PromptCI is a small Go CLI for regression-testing LLM prompts in CI. A YAML spec defines a prompt template, model, inputs, and assertions; PromptCI calls an OpenAI-compatible API and exits nonzero when the output regresses.
 
-## Day 1 capabilities
+## Capabilities
 
 - Strict, versioned YAML specs with unknown-field rejection
 - Go-template input interpolation with missing-key errors
@@ -12,6 +12,7 @@ PromptCI is a small Go CLI for regression-testing LLM prompts in CI. A YAML spec
   - `regex`
   - `json-schema-valid`
   - `max-latency`
+  - `judge` — a second model grades the output against a rubric from 1–5
 - CI-friendly exit codes: `0` pass, `1` assertion failure, `2` configuration or execution error
 - Human-readable results with per-assertion diagnostics
 
@@ -75,9 +76,19 @@ assertions:
           type: string
   - type: max-latency
     max_ms: 5000
+  - type: judge
+    judge_model: gpt-4o-mini
+    rubric: "Score factual correctness, relevance, and clarity."
+    min_score: 4
 ```
 
-Prompt templates use Go `text/template` syntax. Missing inputs and invalid schemas are rejected before a model call. JSON Schemas must be self-contained; external `$ref` targets are rejected. The `max-latency` assertion measures the complete model HTTP round trip through bounded response-body reading and successful output parsing.
+Prompt templates use Go `text/template` syntax. Missing inputs, malformed judge settings, and invalid schemas are rejected before a model call. JSON Schemas must be self-contained; external `$ref` targets are rejected. The `max-latency` assertion measures the complete model HTTP round trip through bounded response-body reading and successful output parsing.
+
+### LLM-as-judge assertions
+
+A `judge` assertion makes a second request using `judge_model`. The judge receives the rendered task prompt, candidate output, and rubric, and must return a single JSON object with an integer `score` from 1–5 and non-empty `reasoning`. The assertion passes when `score >= min_score`.
+
+Judge configuration is strict: `rubric`, `judge_model`, and `min_score` are required; `min_score` must be between 1 and 5; unrelated fields are rejected. Malformed, incomplete, out-of-range, or ambiguous judge responses fail the assertion rather than being guessed from free-form text. Provider failures remain execution errors. See `examples/judge.yaml`.
 
 ## Output
 
@@ -86,6 +97,7 @@ PASS capital-check (gpt-4o-mini) 412ms
   [PASS] contains
   [PASS] regex
   [PASS] max-latency
+  [PASS] judge: score 5/5: Correct, relevant, and concise.
 
 Output:
 Paris
